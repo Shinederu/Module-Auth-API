@@ -1,5 +1,18 @@
 # Module Auth API
 
+## Migration du 27 décembre 2026
+
+Pour une nouvelle installation PostgreSQL 18 dédiée, appliquer sql/000_empty.pgsql.sql dans une base vide. Il crée le schéma socle, les tables Auth, le catalogue de droits et son journal. Ne jamais le rejouer sur une copie migrée. Avant toute nouvelle API sur une base existante, appliquer uniquement sql/003_access_history.pgsql.sql ou sql/003_access_history.mysql.sql selon le moteur. Accorder SELECT et INSERT sur core_access_history à Auth et réserver UPDATE et DELETE au propriétaire de la table.
+
+Pour créer le premier compte sur une base vide, exécuter `php scripts/first-admin.php pseudo email` depuis une machine d’administration avec la configuration PostgreSQL. Fournir sur l’entrée standard un mot de passe de 12 à 72 octets provenant d’un gestionnaire de secrets. Le script refuse les arguments contenant le mot de passe et la saisie directe en console. Il verrouille users pendant la création et refuse toute base contenant déjà un compte. Le premier utilisateur est vérifié, reçoit le rôle core.super_admin et une entrée de journal. Ne pas déployer les scripts CLI sur le site web.
+
+Les services partagent le même PDO sélectionné par ShinedeDatabase::connect('auth', $_ENV). Le montage /run/secrets/shinede/auth.json est prioritaire quand son répertoire existe. L’image PHP doit inclure PDO PostgreSQL. Déployer le socle PHP et le journal avant la nouvelle API, puis les clients qui envoient le JSON DELETE. La vérification de session commune refuse les comptes bloqués et les sessions expirées. Les opérations des autres services ne prolongent plus la session.
+
+Les actions de modification des droits enregistrent auteur, cible, projet et états avant/après dans la même transaction. En cas d’échec du journal, les droits restent inchangés. Le journal ne reconstitue pas les décisions antérieures à cette version. GET listCoreAccessHistory renvoie 50 entrées au plus et un curseur next à passer dans before. Les actions listCoreAccessHistory et updateUserRole nécessitent un super-admin.
+
+Exécuter `php tests/wake-permissions.php`, `php -d extension=pdo_sqlite tests/dependencies.php` puis `./tests/postgres.ps1` sous PowerShell 7 avec PostgreSQL 18 et PHP 8.5 dans le PATH. Ce dernier crée un serveur temporaire sur la boucle locale avec données fictives, identifiants éphémères et arrêt automatique. Il contrôle aussi le CRUD des annonces lorsque App-ShinedeHub-API est disponible.
+
+
 API centrale d'authentification, utilisateurs, sessions et administration des
 droits de l'ecosysteme Shinede.
 
@@ -136,7 +149,7 @@ Ces actions necessitent la permission stable `auth.users.manage`.
 | Methode | Action | Role |
 | --- | --- | --- |
 | `GET` | `listUsers` | Liste les utilisateurs avec metadata admin et `project_access`. |
-| `PUT` | `updateUserRole` | Synchronise le role historique `admin/user` et `core.super_admin`. |
+| `PUT` | `updateUserRole` | Super-admin uniquement. Synchronise le role historique `admin/user` et `core.super_admin`. |
 | `PUT` | `updateUserAdmin` | Modifie pseudo, blocage et/ou mot de passe d'un utilisateur gere. |
 | `POST` | `updateUserAvatarAdmin` | Remplace l'avatar d'un utilisateur gere. |
 

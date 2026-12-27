@@ -1,7 +1,9 @@
 <?php
 require_once __DIR__ . '/DatabaseService.php';
 require_once __DIR__ . '/TokenService.php';
-require_once __DIR__ . '/../../core/services/ProjectAccessService.php';
+require_once is_file(__DIR__ . '/../../core/services/ProjectAccessService.php')
+    ? __DIR__ . '/../../core/services/ProjectAccessService.php'
+    : __DIR__ . '/../../Module-ShinedeCore-PHP/services/ProjectAccessService.php';
 require_once __DIR__ . '/../config/config.php';
 
 class AuthService
@@ -37,7 +39,7 @@ class AuthService
             $payload['is_admin'] = 0;
         }
 
-        $this->db->insert('users', $payload);
+        $this->db->insert('users', $payload, 'id');
 
         return $this->db->id() !== null;
     }
@@ -266,24 +268,6 @@ class AuthService
         return $this->withProjectAccess($this->mapUserAdminFields($user));
     }
 
-    public function updateUserRole(int $userId, string $role): bool
-    {
-        $payload = ['role' => $role];
-        if ($this->hasIsAdminColumn()) {
-            $payload['is_admin'] = $role === 'admin' ? 1 : 0;
-        }
-
-        $this->db->update('users', $payload, ['id' => $userId]);
-
-        if ($this->db->error !== null) {
-            return false;
-        }
-
-        $this->syncGlobalAdminRole($userId, $role === 'admin');
-
-        return true;
-    }
-
     public function setUserBanStatus(int $userId, bool $isBanned, int $adminUserId, string $reason = ''): bool
     {
         if (!$this->hasUserColumn('is_banned')) {
@@ -418,19 +402,12 @@ class AuthService
     private function hasUserColumn(string $column): bool
     {
         if ($this->userColumnCache === null) {
-            $rows = $this->db->query(
-                "SELECT COLUMN_NAME
-                 FROM INFORMATION_SCHEMA.COLUMNS
-                 WHERE TABLE_SCHEMA = DATABASE()
-                   AND TABLE_NAME = 'users'"
-            )->fetchAll();
-
-            $this->userColumnCache = [];
-            foreach ($rows as $row) {
-                if (isset($row['COLUMN_NAME'])) {
-                    $this->userColumnCache[(string)$row['COLUMN_NAME']] = true;
-                }
-            }
+            $scope = $this->db->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql'
+                ? "TABLE_SCHEMA = ANY(current_schemas(false))" : "TABLE_SCHEMA = DATABASE()";
+            $columns = $this->db->pdo->query(
+                "SELECT COLUMN_NAME FROM information_schema.columns WHERE {$scope} AND table_name = 'users'"
+            )->fetchAll(PDO::FETCH_COLUMN);
+            $this->userColumnCache = array_fill_keys($columns, true);
         }
 
         return isset($this->userColumnCache[$column]);
@@ -548,27 +525,10 @@ class AuthService
     private function projectAccess(): ProjectAccessService
     {
         if ($this->projectAccess === null) {
-            $this->projectAccess = new ProjectAccessService();
+            $this->projectAccess = new ProjectAccessService($this->db->pdo);
         }
 
         return $this->projectAccess;
     }
-
-    private function syncGlobalAdminRole(int $userId, bool $isAdmin): void
-    {
-        try {
-            $this->projectAccess()->setUserProjectRoles(
-                $userId,
-                'core',
-                $isAdmin ? ['super_admin'] : [],
-                null
-            );
-        } catch (Throwable $e) {
-            // Core access tables may not exist during a rolling migration. The legacy users.role value remains authoritative.
-        }
-    }
-
-
-
 
 }

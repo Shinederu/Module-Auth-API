@@ -1,6 +1,5 @@
 <?php
 require_once __DIR__ . '/../vendor/autoload.php';
-require_once(__DIR__ . '/../config/database.php');
 use Medoo\Medoo;
 class DatabaseService
 {
@@ -8,23 +7,13 @@ class DatabaseService
     private $medoo;
     private function __construct()
     {
-        $this->medoo = new Medoo([
-            'type' => DB_TYPE,
-            'host' => DB_HOST,
-            'port' => DB_PORT,
-            'database' => DB_NAME,
-            'username' => DB_USER,
-            'password' => DB_PASS,
-        ]);
+        require_once is_file(__DIR__ . '/../../core/database/ShinedeDatabase.php')
+            ? __DIR__ . '/../../core/database/ShinedeDatabase.php'
+            : __DIR__ . '/../../Module-ShinedeCore-PHP/database/ShinedeDatabase.php';
+        $pdo = ShinedeDatabase::connect('auth', $_ENV);
+        $this->medoo = new Medoo(['type' => $pdo->getAttribute(PDO::ATTR_DRIVER_NAME), 'pdo' => $pdo]);
     }
-    /*
-    private function __clone()
-    {
-    }
-    private function __wakeup()
-    {
-    }
-    */
+
     public static function getInstance(): Medoo
     {
         if (self::$instance === null) {

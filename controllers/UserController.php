@@ -4,6 +4,7 @@ require_once __DIR__ . '/../utils/sanitize.php';
 require_once __DIR__ . '/../utils/response.php';
 require_once __DIR__ . '/../services/SessionService.php';
 require_once __DIR__ . '/../services/AuthService.php';
+require_once __DIR__ . '/../services/CoreAccessAdminService.php';
 require_once __DIR__ . '/../services/ProfileService.php';
 require_once __DIR__ . '/../config/config.php';
 
@@ -41,6 +42,10 @@ class UserController
         $targetUser = $authService->getUserForAdmin($targetUserId);
         if (!$targetUser) {
             json_error('Utilisateur non trouve', 404);
+        }
+
+        if ($this->isPrivilegedUser($targetUser) && !(new ProjectAccessService(DatabaseService::getInstance()->pdo))->isGlobalAdmin($requestUserId)) {
+            json_error('Super-admin requis', 403);
         }
 
         if (array_key_exists('username', $input)) {
@@ -148,9 +153,13 @@ class UserController
             json_error('Utilisateur non trouve', 404);
         }
 
-        if (!$authService->updateUserRole($targetUserId, $role)) {
-            json_error('Erreur serveur pendant la mise a jour du role', 500);
+        if (!(new ProjectAccessService(DatabaseService::getInstance()->pdo))->isGlobalAdmin($requestUserId)) {
+            json_error('Super-admin requis', 403);
         }
+        (new CoreAccessAdminService())->change($requestUserId, 'setUserProjectRoles', [
+            'project_code' => 'core', 'user_id' => $targetUserId,
+            'role_keys' => $role === 'admin' ? ['super_admin'] : [],
+        ]);
 
         json_success('Role utilisateur mis a jour');
     }

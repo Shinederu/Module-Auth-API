@@ -19,7 +19,7 @@ require_once('middlewares/AuthMiddleware.php');
 
 // Récupération des données POST/PUT (body JSON ou formulaire)
 $body = [];
-if (in_array($_SERVER['REQUEST_METHOD'], ['POST', 'PUT'])) {
+if (in_array($_SERVER['REQUEST_METHOD'], ['POST', 'PUT', 'DELETE'])) {
     $rawInput = file_get_contents('php://input');
     if (!empty($rawInput)) {
         $parsedJson = json_decode($rawInput, true);
@@ -51,6 +51,10 @@ try {
                 case 'listUsers':
                     $userId = AuthMiddleware::check();
                     (new UserController())->listUsers($userId);
+                    exit;
+                case 'listCoreAccessHistory':
+                    $userId = AuthMiddleware::check();
+                    (new CoreAccessController())->history($userId, (int)($_GET['before'] ?? 0));
                     exit;
                 case 'listCoreAccess':
                     $userId = AuthMiddleware::check();
@@ -170,12 +174,11 @@ try {
             break;
     }
 
-} catch (PDOException $e) {
-    json_error('Database Error: ' . $e->getMessage(), 500);
-} catch (Exception $e) {
-    json_error('Application Error: ' . $e->getMessage(), 500);
+} catch (InvalidArgumentException $e) {
+    json_error($e->getMessage(), 400);
 } catch (Throwable $e) {
-    json_error('Unknown Error: ' . $e->getMessage(), 500);
+    error_log('Auth request failed (' . get_class($e) . ', ' . $e->getCode() . ')');
+    json_error('Erreur interne du service Auth', 500);
 } finally {
     exit;
 }

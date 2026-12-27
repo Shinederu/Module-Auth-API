@@ -1,14 +1,120 @@
 <?php
 declare(strict_types=1);
 
-require_once __DIR__ . '/../../core/services/ProjectAccessService.php';
+require_once is_file(__DIR__ . '/../../core/services/ProjectAccessService.php')
+    ? __DIR__ . '/../../core/services/ProjectAccessService.php'
+    : __DIR__ . '/../../Module-ShinedeCore-PHP/services/ProjectAccessService.php';
 
 class CoreAccessAdminService
 {
     private const FORCED_INACTIVE_PROJECT_CODES = ['arcadia', 'corelink'];
 
-    private ?PDO $pdo = null;
+    public function __construct(private ?PDO $pdo = null) {}
+
     private ?bool $hasUsersIsAdminColumn = null;
+
+    /** All permission writes and their history share one transaction. */
+    public function change(int $actorId, string $action, array $data): ?array
+    {
+        $db = $this->db();
+        $db->beginTransaction();
+        try {
+            // Serialize administrative mutations, including concurrent revocation of the actor.
+            $lock = $db->query("SELECT id FROM core_projects WHERE code = 'core' FOR UPDATE");
+            if (!$lock->fetchColumn() || !(new ProjectAccessService($db))->isGlobalAdmin($actorId)) {
+                throw new InvalidArgumentException('Super-admin requis.');
+            }
+            $targetId = (int)match ($action) {
+                'setUserProjectRoles' => $data['user_id'] ?? 0,
+                'setRolePermissions' => $data['role_id'] ?? 0,
+                default => $data['id'] ?? 0,
+            };
+            $project = $this->keyValue($data['project_code'] ?? '', 64);
+            if ($action === 'setUserProjectRoles') {
+                $project = $this->getProjectByCode($project)['code'] ?? '';
+                $data['project_code'] = $project;
+            }
+            $before = $this->auditState($action, $targetId, $project);
+            $result = null;
+            switch ($action) {
+                case 'saveProject':
+                case 'saveRole':
+                case 'savePermission':
+                    $result = $this->{$action}($data);
+                    $targetId = (int)$result['id'];
+                    $project = $result['project_code'] ?? $result['code'];
+                    break;
+                case 'setRolePermissions':
+                    $this->setRolePermissions($data);
+                    $project = $this->getRoleById($targetId)['project_code'];
+                    break;
+                case 'setUserProjectRoles':
+                    $this->setUserProjectRoles($actorId, $data);
+                    break;
+                default:
+                    throw new InvalidArgumentException('Opération inconnue.');
+            }
+            $after = $this->auditState($action, $targetId, $project);
+            $insert = $db->prepare(
+                'INSERT INTO core_access_history (actor_id, action, target_id, project_code, before_state, after_state)
+                 VALUES (:actor, :action, :target, :project, :before_state, :after_state)'
+            );
+            $insert->execute([
+                'actor' => $actorId, 'action' => $action, 'target' => $targetId, 'project' => $project,
+                'before_state' => json_encode($before, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+                'after_state' => json_encode($after, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            ]);
+            $db->commit();
+            return $result;
+        } catch (Throwable $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    private function auditState(string $action, int $id, string $project): ?array
+    {
+        if ($id < 1) {
+            return null;
+        }
+        return match ($action) {
+            'saveProject' => $this->getProjectById($id),
+            'saveRole' => $this->getRoleById($id),
+            'savePermission' => $this->getPermissionById($id),
+            'setRolePermissions' => $this->fetchRolePermissions()['keys'][$id] ?? [],
+            'setUserProjectRoles' => array_values(array_map(
+                static fn(array $a): string => $a['role_key'],
+                array_filter($this->fetchAssignments(), static fn(array $a): bool =>
+                    $a['user_id'] === $id && $a['project_code'] === $project)
+            )),
+            default => throw new InvalidArgumentException('Opération inconnue.'),
+        };
+    }
+
+    /** Cursor pagination is stable even while administrators are editing roles. */
+    public function history(int $beforeId = 0): array
+    {
+        $where = $beforeId > 0 ? 'WHERE h.id < :before' : '';
+        $statement = $this->db()->prepare(
+            "SELECT h.id, h.actor_id, u.username AS actor, h.action, h.target_id, h.project_code,
+                    h.before_state, h.after_state, h.created_at
+             FROM core_access_history h LEFT JOIN users u ON u.id = h.actor_id
+             {$where} ORDER BY h.id DESC LIMIT 51"
+        );
+        $statement->execute($beforeId > 0 ? ['before' => $beforeId] : []);
+        $rows = $statement->fetchAll(PDO::FETCH_ASSOC);
+        $hasMore = count($rows) > 50;
+        $items = array_slice($rows, 0, 50);
+        foreach ($items as &$row) {
+            foreach (['before_state', 'after_state'] as $key) {
+                $row[$key] = json_decode($row[$key] ?? 'null', true, 32, JSON_THROW_ON_ERROR);
+            }
+        }
+        unset($row);
+        return ['items' => $items, 'next' => $hasMore ? (int)end($items)['id'] : null];
+    }
 
     public function listOverview(): array
     {
@@ -47,7 +153,7 @@ class CoreAccessAdminService
         ];
     }
 
-    public function saveProject(array $data): array
+    private function saveProject(array $data): array
     {
         $id = $this->intValue($data['id'] ?? 0);
         $name = $this->textValue($data['name'] ?? '', 120);
@@ -92,7 +198,7 @@ class CoreAccessAdminService
 
         $stmt = $db->prepare(
             'INSERT INTO core_projects (code, name, description, is_active)
-             VALUES (:code, :name, :description, :is_active)'
+             VALUES (:code, :name, :description, :is_active)' . ($this->postgres() ? ' RETURNING id' : '')
         );
         $stmt->execute([
             'code' => $code,
@@ -101,10 +207,10 @@ class CoreAccessAdminService
             'is_active' => $isActive,
         ]);
 
-        return $this->getProjectById((int)$db->lastInsertId());
+        return $this->getProjectById((int)($this->postgres() ? $stmt->fetchColumn() : $db->lastInsertId()));
     }
 
-    public function saveRole(array $data): array
+    private function saveRole(array $data): array
     {
         $id = $this->intValue($data['id'] ?? 0);
         $label = $this->textValue($data['label'] ?? '', 120);
@@ -156,7 +262,7 @@ class CoreAccessAdminService
 
         $stmt = $db->prepare(
             'INSERT INTO core_project_roles (project_id, role_key, label, description, sort_order, is_active)
-             VALUES (:project_id, :role_key, :label, :description, :sort_order, :is_active)'
+             VALUES (:project_id, :role_key, :label, :description, :sort_order, :is_active)' . ($this->postgres() ? ' RETURNING id' : '')
         );
         $stmt->execute([
             'project_id' => $projectId,
@@ -167,10 +273,10 @@ class CoreAccessAdminService
             'is_active' => $isActive,
         ]);
 
-        return $this->getRoleById((int)$db->lastInsertId());
+        return $this->getRoleById((int)($this->postgres() ? $stmt->fetchColumn() : $db->lastInsertId()));
     }
 
-    public function savePermission(array $data): array
+    private function savePermission(array $data): array
     {
         $id = $this->intValue($data['id'] ?? 0);
         $label = $this->textValue($data['label'] ?? '', 120);
@@ -217,7 +323,7 @@ class CoreAccessAdminService
 
         $stmt = $db->prepare(
             'INSERT INTO core_project_permissions (project_id, permission_key, label, description, is_active)
-             VALUES (:project_id, :permission_key, :label, :description, :is_active)'
+             VALUES (:project_id, :permission_key, :label, :description, :is_active)' . ($this->postgres() ? ' RETURNING id' : '')
         );
         $stmt->execute([
             'project_id' => $projectId,
@@ -227,10 +333,10 @@ class CoreAccessAdminService
             'is_active' => $isActive,
         ]);
 
-        return $this->getPermissionById((int)$db->lastInsertId());
+        return $this->getPermissionById((int)($this->postgres() ? $stmt->fetchColumn() : $db->lastInsertId()));
     }
 
-    public function setRolePermissions(array $data): void
+    private function setRolePermissions(array $data): void
     {
         $roleId = $this->intValue($data['role_id'] ?? 0);
         $permissionIds = $this->intList($data['permission_ids'] ?? []);
@@ -255,31 +361,21 @@ class CoreAccessAdminService
         }
 
         $db = $this->db();
-        $db->beginTransaction();
-        try {
-            $delete = $db->prepare('DELETE FROM core_project_role_permissions WHERE role_id = :role_id');
-            $delete->execute(['role_id' => $roleId]);
+        $delete = $db->prepare('DELETE FROM core_project_role_permissions WHERE role_id = :role_id');
+        $delete->execute(['role_id' => $roleId]);
 
-            if ($permissionIds !== []) {
-                $insert = $db->prepare(
-                    'INSERT INTO core_project_role_permissions (role_id, permission_id)
-                     VALUES (:role_id, :permission_id)'
-                );
-                foreach ($permissionIds as $permissionId) {
-                    $insert->execute(['role_id' => $roleId, 'permission_id' => $permissionId]);
-                }
+        if ($permissionIds !== []) {
+            $insert = $db->prepare(
+                'INSERT INTO core_project_role_permissions (role_id, permission_id)
+                 VALUES (:role_id, :permission_id)'
+            );
+            foreach ($permissionIds as $permissionId) {
+                $insert->execute(['role_id' => $roleId, 'permission_id' => $permissionId]);
             }
-
-            $db->commit();
-        } catch (Throwable $e) {
-            if ($db->inTransaction()) {
-                $db->rollBack();
-            }
-            throw $e;
         }
     }
 
-    public function setUserProjectRoles(int $requestUserId, array $data): void
+    private function setUserProjectRoles(int $requestUserId, array $data): void
     {
         $userId = $this->intValue($data['user_id'] ?? 0);
         $projectCode = $this->keyValue($data['project_code'] ?? '', 64);
@@ -574,10 +670,11 @@ class CoreAccessAdminService
             return $this->hasUsersIsAdminColumn;
         }
 
+        $scope = $this->postgres() ? 'TABLE_SCHEMA = ANY(current_schemas(false))' : 'TABLE_SCHEMA = DATABASE()';
         $stmt = $this->db()->query(
             "SELECT 1
              FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = DATABASE()
+             WHERE {$scope}
                AND TABLE_NAME = 'users'
                AND COLUMN_NAME = 'is_admin'
              LIMIT 1"
@@ -588,39 +685,17 @@ class CoreAccessAdminService
 
     private function db(): PDO
     {
-        if ($this->pdo instanceof PDO) {
-            return $this->pdo;
-        }
-
-        $dbType = $this->env('DB_TYPE', 'mysql');
-        $dbHost = $this->env('DB_HOST', '127.0.0.1');
-        $dbPort = $this->env('DB_PORT', '3306');
-        $dbName = $this->env('DB_NAME', 'ShinedeCore');
-        $dbUser = $this->env('DB_USER', 'root');
-        $dbPass = $this->env('DB_PASS', '');
-
-        $dsn = sprintf('%s:host=%s;port=%s;dbname=%s;charset=utf8mb4', $dbType, $dbHost, $dbPort, $dbName);
-        $this->pdo = new PDO($dsn, $dbUser, $dbPass, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-            PDO::ATTR_EMULATE_PREPARES => false,
-        ]);
-
-        return $this->pdo;
+        return $this->pdo ??= DatabaseService::getInstance()->pdo;
     }
 
-    private function env(string $key, string $default): string
+    private function postgres(): bool
     {
-        $value = $_ENV[$key] ?? getenv($key);
-        if ($value === false || $value === null || $value === '') {
-            return $default;
-        }
-        return (string)$value;
+        return $this->db()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql';
     }
 
     private function textValue($value, int $max): string
     {
-        return substr(trim((string)$value), 0, $max);
+        return mb_substr(trim((string)$value), 0, $max);
     }
 
     private function nullableText($value, int $max): ?string

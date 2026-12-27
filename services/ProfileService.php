@@ -45,22 +45,19 @@ class ProfileService
         $v = time();
         $url = $this->buildAvatarUrl($userId, (string)$v);
 
-        $stmt = $this->db->update('users', [
-            'avatar_image' => $pngBytes,
-            'avatar_url' => $url
-        ], [
-            'id' => $userId
-        ]);
-
-        if ($stmt === false) {
-            return false;
-        }
-        return true;
+        $stmt = $this->db->pdo->prepare('UPDATE users SET avatar_image = :bytes, avatar_url = :url WHERE id = :id');
+        $stmt->bindValue(':bytes', $pngBytes, PDO::PARAM_LOB);
+        $stmt->bindValue(':url', $url);
+        $stmt->bindValue(':id', $userId, PDO::PARAM_INT);
+        return $stmt->execute();
     }
 
     public function getAvatar(int $userId)
     {
         $bytes = $this->db->get('users', 'avatar_image', ['id' => $userId]);
+        if (is_resource($bytes)) {
+            $bytes = stream_get_contents($bytes);
+        }
         return $bytes ?: null;
     }
 

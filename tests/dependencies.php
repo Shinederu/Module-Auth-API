@@ -48,7 +48,7 @@ require __DIR__ . '/../services/SessionService.php';
 require __DIR__ . '/../services/MailService.php';
 
 $db = new Medoo(['type' => 'sqlite', 'database' => ':memory:']);
-$db->query('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, role TEXT)');
+$db->query('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, role TEXT, avatar_url TEXT, is_banned INTEGER DEFAULT 0)');
 $db->query('CREATE TABLE auth_sessions (id TEXT PRIMARY KEY, user_id INTEGER, expires_at TEXT)');
 $databaseClass = new ReflectionClass(DatabaseService::class);
 $databaseService = $databaseClass->newInstanceWithoutConstructor();
@@ -77,6 +77,8 @@ test('real SessionService create, refresh, expire and logout', static function (
     check(!$db->has('auth_sessions', ['id' => $id]), 'Logout removes session');
     $sessions->createSession(42);
     $sessions->createSession(42);
+    $db->update('users', ['is_banned' => 1], ['id' => 42]);
+    check(!$sessions->isSessionValid((string)$db->get('auth_sessions', 'id', ['user_id' => 42])), 'Banned account refused');
     $sessions->deleteAllSessionsForUser(42);
     check($db->count('auth_sessions') === 0, 'Logout all');
 });
