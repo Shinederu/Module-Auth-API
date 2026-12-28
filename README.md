@@ -6,7 +6,7 @@ Pour une nouvelle installation PostgreSQL 18 dédiée, appliquer sql/000_empty.p
 
 Pour créer le premier compte sur une base vide, exécuter `php scripts/first-admin.php pseudo email` depuis une machine d’administration avec la configuration PostgreSQL. Fournir sur l’entrée standard un mot de passe de 12 à 72 octets provenant d’un gestionnaire de secrets. Le script refuse les arguments contenant le mot de passe et la saisie directe en console. Il verrouille users pendant la création et refuse toute base contenant déjà un compte. Le premier utilisateur est vérifié, reçoit le rôle core.super_admin et une entrée de journal. Ne pas déployer les scripts CLI sur le site web.
 
-Les services partagent le même PDO sélectionné par ShinedeDatabase::connect('auth', $_ENV). Le montage /run/secrets/shinede/auth.json est prioritaire quand son répertoire existe. L’image PHP doit inclure PDO PostgreSQL. Déployer le socle PHP et le journal avant la nouvelle API, puis les clients qui envoient le JSON DELETE. La vérification de session commune refuse les comptes bloqués et les sessions expirées. Les opérations des autres services ne prolongent plus la session.
+Les services partagent le même PDO sélectionné par ShinedeDatabase::connect('auth', $_ENV). En HTTP, `/run/secrets/shinede/auth.json` est obligatoire. Toute configuration absente ou invalide interrompt la connexion. Les anciennes variables MySQL ne servent jamais de secours. En CLI hors montage, l’amorçage et les tests utilisent une configuration PostgreSQL explicite. L’image PHP doit inclure PDO PostgreSQL. Déployer le socle PHP et le journal avant la nouvelle API, puis les clients qui envoient le JSON DELETE. La vérification de session commune refuse les comptes bloqués et les sessions expirées. Les opérations des autres services ne prolongent plus la session.
 
 Les actions de modification des droits enregistrent auteur, cible, projet et états avant/après dans la même transaction. En cas d’échec du journal, les droits restent inchangés. Le journal ne reconstitue pas les décisions antérieures à cette version. GET listCoreAccessHistory renvoie 50 entrées au plus et un curseur next à passer dans before. Les actions listCoreAccessHistory et updateUserRole nécessitent un super-admin.
 
@@ -417,7 +417,7 @@ Dependances runtime:
 
 - `P:\PROD\API\core` via `Module-ShinedeCore-PHP` pour
   `services/ProjectAccessService.php`.
-- MySQL `ShinedeCore`.
+- PostgreSQL `ShinedeCore`, schéma `socle`, rôle `prod_api_auth`.
 - SMTP configure par `.env`.
 - PHP-FPM avec extensions PHP compatibles Medoo, PHPMailer, Dotenv et GD pour
   la normalisation d'avatars.
@@ -434,7 +434,7 @@ comme mecanisme d'integration.
 
 ## Configuration
 
-Les valeurs reelles vivent dans `.env` local/runtime ou dans `P:\DEV\Access`.
+Les champs `DB_*` proviennent du fichier privé `auth.json` en production. Conserver le `.env` pour les autres réglages, dont SMTP.
 Ne jamais les copier dans Git, PROD public, documentation publique ou reponse
 utilisateur.
 
@@ -445,10 +445,10 @@ Variables attendues:
 | `BASE_API` | URL publique de base pour construire les URLs d'avatar. |
 | `ALLOWED_MIME` | Liste CSV des types images acceptes. |
 | `SESSION_DURATION_HOURS` | Duree de session et prolongation glissante. |
-| `DB_TYPE` | Type Medoo/PDO, normalement `mysql`. |
-| `DB_HOST` | Hote MySQL. |
-| `DB_PORT` | Port MySQL. |
-| `DB_NAME` | Schema, normalement `ShinedeCore`. |
+| `DB_TYPE` | Pilote PDO `pgsql`. |
+| `DB_HOST` | Hôte PostgreSQL. |
+| `DB_PORT` | Port PostgreSQL, 5432 par défaut. |
+| `DB_NAME` | Base `ShinedeCore` en production. |
 | `DB_USER` | Utilisateur DB Auth. |
 | `DB_PASS` | Mot de passe DB Auth. |
 | `SMTP_HOST` | Hote SMTP. |
