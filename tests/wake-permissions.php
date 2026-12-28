@@ -14,20 +14,17 @@ final class SnapshotAccessFixture extends ProjectAccessService
     public bool $admin = false;
     public int $keyReads = 0;
 
-    public function isGlobalAdmin(int $userId): bool { return $this->admin; }
-    public function getUserProjectRoleKeys(int $userId, string $projectCode): array { return []; }
-    public function getUserProjectPermissionKeys(int $userId, string $projectCode): array
+    public function getAccessSnapshots(array $userIds, array $projects, array $permissionKeys): array
     {
-        $this->keyReads++;
-        if ($projectCode !== 'wake') throw new RuntimeException('Unexpected permission scope');
-        return $this->keys;
-    }
-    public function hasPermission(int $userId, string $projectCode, string|array $permissionKeys, bool $includeGlobalAdmin = true): bool
-    {
-        if ($projectCode === 'wake' && $permissionKeys === 'devices.wake') {
-            throw new RuntimeException('Legacy global wake permission must not be checked');
+        if ($userIds !== [42] || in_array('devices.wake', $permissionKeys, true)) {
+            throw new RuntimeException('Unexpected snapshot query');
         }
-        return $this->admin || ($projectCode === 'wake' && $permissionKeys === 'devices.shutdown');
+        $this->keyReads++;
+        return [42 => [
+            'is_global_admin' => $this->admin,
+            'roles' => array_fill_keys($projects, []),
+            'permissions' => ['wake' => array_fill_keys([...$this->keys, 'devices.shutdown'], true)],
+        ]];
     }
 }
 
@@ -59,5 +56,5 @@ $fixture->keys = [];
 $fixture->keyReads = 0;
 $snapshot = $auth->getProjectAccessForUser(42);
 check($snapshot['is_global_admin'] && $snapshot['permissions']['wake']['devices_wake'], 'super-admin wake bypass is preserved');
-check($fixture->keyReads === 0, 'super-admin bypass requires no resource keys');
+check($fixture->keyReads === 1, 'one grouped read for a super-admin');
 echo "Wake snapshot: $checks checks passed." . PHP_EOL;

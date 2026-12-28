@@ -23,8 +23,7 @@ class AuthMiddleware
         }
 
         $authService = new AuthService();
-        $user = $authService->getUserById((int)$userId);
-        if ($authService->isUserBannedRecord($user)) {
+        if ($authService->isUserBannedOrMissing((int)$userId)) {
             $sessionService->deleteSession($sessionId);
             json_error('Compte bloque', 403);
         }

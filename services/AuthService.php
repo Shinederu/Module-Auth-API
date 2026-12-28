@@ -76,6 +76,13 @@ class AuthService
         return false;
     }
 
+    public function isUserBannedOrMissing(int $userId): bool
+    {
+        // The session has just been refreshed. Recheck only account availability.
+        $user = $this->db->get('users', ['is_banned'], ['id' => $userId]);
+        return !$user || $this->isUserBannedRecord($user);
+    }
+
     public function isUserBannedRecord($user): bool
     {
         if (!is_array($user)) {
@@ -190,49 +197,51 @@ class AuthService
             ];
         }
 
-        $access = $this->projectAccess();
-        $projects = ['core', 'auth', 'main', 'melodyquest', 'box', 'wake'];
-        $roles = [];
-        foreach ($projects as $projectCode) {
-            $roles[$projectCode] = $access->getUserProjectRoleKeys($userId, $projectCode);
+        return $this->accessForUsers([$userId])[$userId] ?? $this->formatAccess([]);
+    }
+
+    private const PROJECTS = ['core', 'auth', 'main', 'melodyquest', 'box', 'wake'];
+    private const PERMISSIONS = [
+        'auth' => ['users.manage'],
+        'main' => ['announcements.manage'],
+        'melodyquest' => ['catalog.manage'],
+        'box' => ['files.manage'],
+        'wake' => ['devices.shutdown', 'devices.manage', 'users.manage'],
+    ];
+
+    private function accessForUsers(array $ids): array
+    {
+        $keys = array_unique(array_merge(...array_values(self::PERMISSIONS)));
+        $snapshots = $this->projectAccess()->getAccessSnapshots($ids, self::PROJECTS, $keys);
+        return array_map([$this, 'formatAccess'], $snapshots);
+    }
+
+    private function formatAccess(array $snapshot): array
+    {
+        $admin = $snapshot['is_global_admin'] ?? false;
+        $roles = array_map('array_values', $snapshot['roles'] ?? array_fill_keys(self::PROJECTS, []));
+        $grants = $snapshot['permissions'] ?? [];
+        $permissions = [];
+        foreach (self::PERMISSIONS as $project => $keys) {
+            foreach ($keys as $key) {
+                $flag = str_replace('.', '_', $key);
+                $permissions[$project][$flag] = $admin || isset($grants[$project][$key]);
+            }
         }
 
-        $isGlobalAdmin = $access->isGlobalAdmin($userId);
-        $canWake = $isGlobalAdmin;
-        if (!$canWake) {
-            foreach ($access->getUserProjectPermissionKeys($userId, 'wake') as $permissionKey) {
-                if (preg_match('/\Adevices\.([1-9][0-9]{0,9})\.wake\z/', $permissionKey, $matches) === 1
+        $canWake = $admin;
+        if (!$admin) {
+            foreach ($grants['wake'] ?? [] as $key => $_) {
+                if (preg_match('/\Adevices\.([1-9][0-9]{0,9})\.wake\z/', $key, $matches) === 1
                     && (int)$matches[1] <= 4294967295) {
                     $canWake = true;
                     break;
                 }
             }
         }
+        $permissions['wake'] = ['devices_wake' => $canWake] + $permissions['wake'];
 
-        return [
-            'is_global_admin' => $isGlobalAdmin,
-            'roles' => $roles,
-            'permissions' => [
-                'auth' => [
-                    'users_manage' => $access->hasPermission($userId, 'auth', 'users.manage'),
-                ],
-                'main' => [
-                    'announcements_manage' => $access->hasPermission($userId, 'main', 'announcements.manage'),
-                ],
-                'melodyquest' => [
-                    'catalog_manage' => $access->hasPermission($userId, 'melodyquest', 'catalog.manage'),
-                ],
-                'box' => [
-                    'files_manage' => $access->hasPermission($userId, 'box', 'files.manage'),
-                ],
-                'wake' => [
-                    'devices_wake' => $canWake,
-                    'devices_shutdown' => $access->hasPermission($userId, 'wake', 'devices.shutdown'),
-                    'devices_manage' => $access->hasPermission($userId, 'wake', 'devices.manage'),
-                    'users_manage' => $access->hasPermission($userId, 'wake', 'users.manage'),
-                ],
-            ],
-        ];
+        return ['is_global_admin' => $admin, 'roles' => $roles, 'permissions' => $permissions];
     }
 
     public function listUsersForAdmin(): array
@@ -249,9 +258,15 @@ class AuthService
             return [];
         }
 
-        return array_map(function ($user) {
-            return $this->withProjectAccess($this->mapUserAdminFields($user));
-        }, $users);
+        $profiles = $this->accessForUsers(array_column($users, 'id'));
+        $directory = [];
+        foreach ($users as $user) {
+            // The account may have disappeared between the two reads.
+            if (isset($profiles[$user['id']])) {
+                $directory[] = $this->withProjectAccess($user, $profiles[$user['id']]);
+            }
+        }
+        return $directory;
     }
 
     public function getUserForAdmin(int $userId): ?array
@@ -265,7 +280,8 @@ class AuthService
             return null;
         }
 
-        return $this->withProjectAccess($this->mapUserAdminFields($user));
+        $access = $this->accessForUsers([$userId])[$userId] ?? null;
+        return $access === null ? null : $this->withProjectAccess($user, $access);
     }
 
     public function setUserBanStatus(int $userId, bool $isBanned, int $adminUserId, string $reason = ''): bool
@@ -434,13 +450,10 @@ class AuthService
         return $columns;
     }
 
-    private function withProjectAccess($user): ?array
+    private function withProjectAccess(array $user, array $access): array
     {
-        if (!is_array($user) || empty($user['id'])) {
-            return is_array($user) ? $user : null;
-        }
-
-        $user['project_access'] = $this->getProjectAccessForUser((int)$user['id']);
+        $user = $this->mapUserAdminFields($user, $access['is_global_admin']);
+        $user['project_access'] = $access;
         return $user;
     }
 
@@ -460,15 +473,17 @@ class AuthService
         return in_array($v, ['1', 'true', 'yes', 'on', 'admin'], true);
     }
 
-    private function mapUserAdminFields($user)
+    private function mapUserAdminFields($user, ?bool $isAdmin = null)
     {
         if (!is_array($user)) {
             return $user;
         }
 
-        $isAdmin = $this->toBool($user['is_admin'] ?? null) || strtolower((string)($user['role'] ?? '')) === 'admin';
-        if (!$isAdmin && isset($user['id'])) {
-            $isAdmin = $this->projectAccess()->isGlobalAdmin((int)$user['id']);
+        if ($isAdmin === null) {
+            $isAdmin = $this->toBool($user['is_admin'] ?? null) || strtolower((string)($user['role'] ?? '')) === 'admin';
+            if (!$isAdmin && isset($user['id'])) {
+                $isAdmin = $this->projectAccess()->isGlobalAdmin((int)$user['id']);
+            }
         }
         $user['is_admin'] = $isAdmin;
         $user['role'] = $isAdmin ? 'admin' : 'user';

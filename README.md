@@ -10,11 +10,21 @@ Les services partagent le même PDO sélectionné par ShinedeDatabase::connect('
 
 Les actions de modification des droits enregistrent auteur, cible, projet et états avant/après dans la même transaction. En cas d’échec du journal, les droits restent inchangés. Le journal ne reconstitue pas les décisions antérieures à cette version. GET listCoreAccessHistory renvoie 50 entrées au plus et un curseur next à passer dans before. Les actions listCoreAccessHistory et updateUserRole nécessitent un super-admin.
 
-Exécuter `php tests/wake-permissions.php`, `php -d extension=pdo_sqlite tests/dependencies.php` puis `./tests/postgres.ps1` sous PowerShell 7 avec PostgreSQL 18 et PHP 8.5 dans le PATH. Ce dernier crée un serveur temporaire sur la boucle locale avec données fictives, identifiants éphémères et arrêt automatique. Il contrôle aussi le CRUD des annonces lorsque App-ShinedeHub-API est disponible.
+Exécuter `php tests/wake-permissions.php`, `php -d extension=pdo_sqlite tests/dependencies.php` puis `./tests/postgres.ps1` sous PowerShell 7.4 ou supérieur avec PostgreSQL 18 et PHP 8.5 dans le PATH. Ce dernier crée un serveur temporaire sur la boucle locale avec données fictives, identifiants éphémères et arrêt automatique. Il contrôle aussi le CRUD des annonces lorsque App-ShinedeHub-API est disponible.
 
 
 API centrale d'authentification, utilisateurs, sessions et administration des
 droits de l'ecosysteme Shinede.
+
+### Tests PostgreSQL des cinq API
+
+Depuis une copie isolée du dépôt Auth avec les dépendances Composer installées et les dépôts voisins, utiliser le fichier de structure sans données de la migration.
+
+```powershell
+.\tests\postgres.ps1 -PostgresDDL "P:\DEV\Docker\Stacks\postgresql\shinede-20261227\structure.sql"
+```
+
+La suite démarre un serveur local jetable, choisit un port disponible et exécute les contrôles Auth et Hub. L’option `-PostgresDDL` ajoute une base éphémère pour les services Box, Wake et Corelink. Les fichiers Box restent dans le dossier de test. Les commandes sont inscrites dans la base fictive, sans agent. Le serveur s’arrête et le dossier est supprimé en fin de test. Aucun serveur MySQL n’est requis. Ces tests emploient le propriétaire des bases temporaires. Tester séparément les profils applicatifs restreints avant une mise en production.
 
 ## Role
 
@@ -285,11 +295,9 @@ jamais acces a toutes les machines. Seules les cles exactes
 ne compte plus. Les anciens acces ne sont pas repris automatiquement. Les
 autres flags et le bypass global restent inchanges. Wake filtre lui-meme les
 machines et les commandes; Auth ne lit pas les tables metier `wake_*`.
-Les cles effectives sont obtenues par
-`ProjectAccessService::getUserProjectPermissionKeys()` dans le module Core.
+La méthode `ProjectAccessService::getAccessSnapshots()` lit les droits de l’annuaire en une requête PostgreSQL après vérification de la colonne facultative. Elle ne conserve aucune décision entre deux appels. Le profil individuel et l’annuaire utilisent la même projection des six projets. Le contrôle du compte après validation de session ne lit que le blocage. La route `me` ne charge plus le condensat du mot de passe.
 
-Deployer `Module-ShinedeCore-PHP/services/ProjectAccessService.php` avec cette
-methode avant ce consommateur Auth. Le panneau domaine existant `/permissions`
+Déployer le module PHP commun avant Auth et Wake pendant le même gel de maintenance. Restaurer ensemble ces trois composants en cas de retour. Le panneau domaine existant `/permissions`
 liste automatiquement les nouvelles permissions et les roles `device_<id>`.
 
 Test isole du snapshot, sans bootstrap runtime, `.env`, reseau ni DB reelle:

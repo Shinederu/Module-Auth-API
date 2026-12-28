@@ -352,16 +352,13 @@ class AuthController
     public function me($userId)
     {
         $authService = new AuthService();
-        $user = $authService->getUserById($userId);
-
+        // The same public columns and access projection, without fetching a password hash.
+        $user = $authService->getUserForAdmin((int)$userId);
         if (!$user) {
             json_error('Utilisateur non trouvé', 404);
         }
 
         unset($user['password_hash']);
-        $user['is_admin'] = (bool)($user['is_admin'] ?? false);
-        $user['project_access'] = $authService->getProjectAccessForUser((int)$user['id']);
-
         json_success(null, ['user' => $user]);
     }
 }
