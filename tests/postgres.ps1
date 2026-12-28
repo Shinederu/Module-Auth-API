@@ -46,7 +46,22 @@ try {
         }
     }
     $env:SHINEDE_AUTH_TEST_PORT = $port
-    pg_ctl -D $data -o "-p $port -h 127.0.0.1 -c timezone=UTC" -l (Join-Path $folder 'postgres.log') -w start
+    $log = Join-Path $folder 'postgres.log'
+    $options = "-p $port -h 127.0.0.1 -c timezone=UTC"
+    if ($IsWindows) {
+        # A server inheriting the PowerShell output pipe keeps it open after
+        # pg_ctl exits. Wait for the launcher alone, never for its descendants.
+        $arguments = '-D "{0}" -o "{1}" -l "{2}" -w start' -f $data, $options, $log
+        $launcher = Start-Process -FilePath (Get-Command pg_ctl.exe).Source -ArgumentList $arguments -WindowStyle Hidden -PassThru
+        try {
+            $launcher.WaitForExit()
+            if ($launcher.ExitCode -ne 0) { throw 'The disposable PostgreSQL instance failed to start.' }
+        } finally {
+            $launcher.Dispose()
+        }
+    } else {
+        pg_ctl -D $data -o $options -l $log -w start
+    }
     $started = $true
     createdb -h 127.0.0.1 -p $port -U auth_fixture -w auth_fixture
     php -d extension=pdo_pgsql (Join-Path $PSScriptRoot 'postgres.php')
