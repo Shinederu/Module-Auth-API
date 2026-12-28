@@ -1,5 +1,39 @@
 # Module Auth API
 
+## Contrats du 28 décembre 2026
+
+Les réponses JSON d’Auth, y compris les erreurs, portent `Cache-Control: no-store`.
+Les PNG publics de `getAvatar` conservent leur cache et leur URL versionnée.
+Une connexion réussie remet l’identifiant uniquement dans le cookie protégé
+`sid`. Le JSON de connexion et de reprise confirme le succès sans identifiant.
+Le client appelle ensuite `GET me` avec les cookies pour lire le profil.
+Une session déjà active garde son échéance.
+
+Pour changer d’adresse, fournir le mot de passe actuel dans le corps JSON de
+`PUT requestEmailUpdate`. Un mot de passe absent donne un statut 400 et un mot
+de passe incorrect donne 403. Aucun envoi n’a lieu avant validation. Si la
+notification à l’ancienne adresse échoue, la demande de confirmation ne part
+pas. Si l’un des deux envois échoue, le lien est annulé et le statut vaut 503.
+
+En cas d’échec de la vérification après inscription, le compte reste en attente
+et la réponse 503 invite à retenter la connexion pour recevoir un rappel.
+La récupération du mot de passe donne le même message et le même statut 200
+que le compte existe ou non, y compris si l’envoi échoue. Dans ce cas, le
+nouveau lien est invalidé. Chaque échec de messagerie produit une ligne
+`Auth mail delivery failed`, sans adresse ni diagnostic SMTP.
+
+Sous gel de maintenance, livrer d’abord le socle PHP qui expose
+`ProjectAccessService::hasUserColumn()`, puis Auth et l’API Hub avec
+ShinedeRelease. Publier ensuite les clients compatibles avec le mot de passe
+obligatoire et l’annuaire paginé. Aucune migration ni nouvelle configuration.
+Pour le retour, restaurer le socle avec les consommateurs concernés avant
+réouverture et conserver un ensemble cohérent de clients et d’API.
+
+Sur copie isolée, lancer aussi `php tests/account-actions.php`. Cette suite
+exécute les contrôleurs avec SQLite en mémoire et une messagerie simulée,
+y compris les refus et les échecs partiels. La suite PostgreSQL vérifie
+la pagination, les filtres, les rôles et les deux versions du catalogue.
+
 ## Migration du 27 décembre 2026
 
 Pour une nouvelle installation PostgreSQL 18 dédiée, appliquer sql/000_empty.pgsql.sql dans une base vide. Il crée le schéma socle, les tables Auth, le catalogue de droits et son journal. Ne jamais le rejouer sur une copie migrée. Avant toute nouvelle API sur une base existante, appliquer uniquement sql/003_access_history.pgsql.sql ou sql/003_access_history.mysql.sql selon le moteur. Accorder SELECT et INSERT sur core_access_history à Auth et réserver UPDATE et DELETE au propriétaire de la table.
@@ -142,14 +176,14 @@ Ces actions necessitent un cookie `sid` valide.
 | `GET` | `me` | Retourne l'utilisateur courant et son `project_access`. |
 | `POST` | `logout` | Supprime la session courante. |
 | `POST` | `logoutAll` | Supprime toutes les sessions de l'utilisateur courant. |
-| `PUT` | `requestEmailUpdate` | Lance un changement d'e-mail avec double notification. |
+| `PUT` | `requestEmailUpdate` | Vérifie le mot de passe actuel et lance la double notification. |
 | `POST` | `updateProfile` | Change le pseudo de l'utilisateur courant. |
 | `POST` | `updateAvatar` | Remplace l'avatar de l'utilisateur courant. |
 | `DELETE` | `deleteAccount` | Supprime le compte apres verification du mot de passe. |
 
 Parametres principaux:
 
-- `requestEmailUpdate`: `email`.
+- `requestEmailUpdate` exige `email` et `password` dans le corps de la requête.
 - `updateProfile`: `username`.
 - `updateAvatar`: `image_base64` ou fichier upload `file`.
 - `deleteAccount`: `password`.
@@ -161,6 +195,7 @@ Ces actions necessitent la permission stable `auth.users.manage`.
 | Methode | Action | Role |
 | --- | --- | --- |
 | `GET` | `listUsers` | Liste les utilisateurs avec metadata admin et `project_access`. |
+| `POST` | `listUsers` | Renvoie une page et les statistiques de l’annuaire. |
 | `PUT` | `updateUserRole` | Super-admin uniquement. Synchronise le role historique `admin/user` et `core.super_admin`. |
 | `PUT` | `updateUserAdmin` | Modifie pseudo, blocage et/ou mot de passe d'un utilisateur gere. |
 | `POST` | `updateUserAvatarAdmin` | Remplace l'avatar d'un utilisateur gere. |
@@ -172,6 +207,24 @@ Parametres principaux:
   `ban_reason`, `password` ou `new_password`, `passwordConfirm`,
   `password_confirm` ou `new_password_confirm`.
 - `updateUserAvatarAdmin`: `userId`/`user_id`/`id`, `image_base64` ou `file`.
+
+Le client envoie la recherche dans le corps JSON afin de la garder hors des URL.
+
+```json
+{"action":"listUsers","limit":50,"offset":0,"search":"","filter":"all"}
+```
+
+Les valeurs ci-dessus sont les valeurs par défaut. La limite va de 1 à 100,
+le décalage commence à 0. La recherche littérale, insensible à la casse, porte
+sur le pseudo, le courriel, l’identifiant précédé de `#` et les rôles actifs.
+Elle accepte au plus 255 caractères. Les filtres sont `all`, `verified`,
+`pending`, `blocked` et `admin`. L’ordre est décroissant par date de création
+puis par identifiant. `data.users` contient les comptes de la page.
+`data.total` dénombre les résultats filtrés. `data.limit` et `data.offset`
+rappellent la page. Les champs `stats.total`, `stats.verified`, `stats.blocked`
+et `stats.admins` restent globaux. `stats.latest` contient `id`, `username`
+et `created_at` du dernier inscrit ou vaut `null` si la table est vide.
+Le GET historique conserve la liste complète et le format `data.users`.
 
 Regles importantes pour `updateUserAdmin`:
 
@@ -204,6 +257,12 @@ Parametres principaux:
   `description`, `is_active`.
 - `setCoreRolePermissions`: `role_id`, `permission_ids`.
 - `setCoreUserProjectRoles`: `user_id`, `project_code`, `role_keys`.
+
+`GET ?action=listCoreAccess&compact=1` fournit les listes `projects`, `roles`,
+`permissions` et `users`. Chaque utilisateur conserve ses `project_roles`.
+Le format compact évite la liste séparée `assignments` et les copies de
+`roles` et `permissions` dans les projets. Le format complet reste disponible
+par défaut. Les deux formats partagent une seule lecture des affectations.
 
 Protections:
 

@@ -10,22 +10,29 @@ require_once __DIR__ . '/../config/config.php';
 
 class UserController
 {
-    private function ensureAdmin(int $userId): void
+    private function ensureAdmin(int $userId): AuthService
     {
         $authService = new AuthService();
         if (!$authService->isUserAdmin($userId)) {
             json_error('Acces refuse', 403);
         }
+        return $authService;
     }
 
-    public function listUsers(int $requestUserId): void
+    public function listUsers(int $requestUserId, ?array $query = null): void
     {
-        $this->ensureAdmin($requestUserId);
-
-        $authService = new AuthService();
-        $users = $authService->listUsersForAdmin();
-
-        json_success(null, ['users' => $users]);
+        $auth = $this->ensureAdmin($requestUserId);
+        if ($query === null) {
+            json_success(null, ['users' => $auth->listUsersForAdmin()]);
+        }
+        $limit = filter_var($query['limit'] ?? 50, FILTER_VALIDATE_INT);
+        $offset = filter_var($query['offset'] ?? 0, FILTER_VALIDATE_INT);
+        $search = $query['search'] ?? '';
+        $filter = $query['filter'] ?? 'all';
+        if ($limit === false || $offset === false || !is_string($filter) || !is_string($search)) {
+            json_error('Paramètres de recherche invalides.', 400);
+        }
+        json_success(null, $auth->listUsersPage($limit, $offset, trim($search), $filter));
     }
 
     public function updateManagedUser(array $data, int $requestUserId): void

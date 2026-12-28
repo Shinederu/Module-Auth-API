@@ -1,6 +1,5 @@
 <?php
 use PHPMailer\PHPMailer\PHPMailer;
-use PHPMailer\PHPMailer\Exception;
 
 require_once __DIR__ . '/../vendor/autoload.php';
 require_once __DIR__ . '/../config/mail.php';
@@ -40,21 +39,22 @@ class MailService
      */
     public static function send(string $to, string $template, array $vars = []): bool
     {
-        [$subject, $html, $text] = self::renderTemplate($template, $vars);
-
-        $mail = self::getMailer();
-        $mail->addAddress($to);
-        $mail->Subject = $subject;
-        $mail->isHTML(true);
-        $mail->Body    = $html;
-        $mail->AltBody = $text;
-
         try {
-            return $mail->send();
-        } catch (Exception $e) {
-            // log éventuel: error_log($e->getMessage());
-            return false;
+            [$subject, $html, $text] = self::renderTemplate($template, $vars);
+            $mail = self::getMailer();
+            $mail->addAddress($to);
+            $mail->Subject = $subject;
+            $mail->isHTML(true);
+            $mail->Body = $html;
+            $mail->AltBody = $text;
+            if ($mail->send()) {
+                return true;
+            }
+        } catch (Throwable) {
+            // Les diagnostics SMTP peuvent contenir une adresse ou un lien privé.
         }
+        error_log('Auth mail delivery failed');
+        return false;
     }
 
     /**

@@ -2,6 +2,9 @@
 
 
 
+// Le contrôleur des avatars remplace cette directive pour les PNG publics.
+header('Cache-Control: no-store');
+
 // Load environment variables
 require_once __DIR__ . '/vendor/autoload.php';
 $dotenv = Dotenv\Dotenv::createImmutable(__DIR__);
@@ -58,7 +61,7 @@ try {
                     exit;
                 case 'listCoreAccess':
                     $userId = AuthMiddleware::check();
-                    (new CoreAccessController())->listCoreAccess($userId);
+                    (new CoreAccessController())->listCoreAccess($userId, ($_GET['compact'] ?? '') === '1');
                     exit;
                 default:
                     unknownAction('GET');
@@ -82,6 +85,10 @@ try {
                     exit;
                 case 'sessionActivity':
                     (new AuthController())->sessionActivity();
+                    exit;
+                case 'listUsers':
+                    $userId = AuthMiddleware::check();
+                    (new UserController())->listUsers($userId, $body);
                     exit;
                 case 'logout':
                     $userId = AuthMiddleware::check();

@@ -11,7 +11,7 @@ class CoreAccessAdminService
 
     public function __construct(private ?PDO $pdo = null) {}
 
-    private ?bool $hasUsersIsAdminColumn = null;
+    private ?ProjectAccessService $access = null;
 
     /** All permission writes and their history share one transaction. */
     public function change(int $actorId, string $action, array $data): ?array
@@ -116,7 +116,7 @@ class CoreAccessAdminService
         return ['items' => $items, 'next' => $hasMore ? (int)end($items)['id'] : null];
     }
 
-    public function listOverview(): array
+    public function listOverview(bool $compact = false): array
     {
         $projects = $this->fetchProjects();
         $roles = $this->fetchRoles();
@@ -128,6 +128,12 @@ class CoreAccessAdminService
             $role['permission_keys'] = $rolePermissions['keys'][$role['id']] ?? [];
         }
         unset($role);
+
+        $assignments = $this->fetchAssignments();
+        $users = $this->fetchUsers($assignments);
+        if ($compact) {
+            return compact('projects', 'roles', 'permissions', 'users');
+        }
 
         $projectsById = [];
         foreach ($projects as $project) {
@@ -148,8 +154,8 @@ class CoreAccessAdminService
             'projects' => array_values($projectsById),
             'roles' => $roles,
             'permissions' => $permissions,
-            'users' => $this->fetchUsers(),
-            'assignments' => $this->fetchAssignments(),
+            'users' => $users,
+            'assignments' => $assignments,
         ];
     }
 
@@ -516,7 +522,7 @@ class CoreAccessAdminService
         ], $rows);
     }
 
-    private function fetchUsers(): array
+    private function fetchUsers(array $assignments): array
     {
         $selectIsAdmin = $this->hasUsersIsAdminColumn() ? 'is_admin' : 'NULL AS is_admin';
         $rows = $this->db()->query(
@@ -525,7 +531,6 @@ class CoreAccessAdminService
              ORDER BY username ASC, email ASC, id ASC"
         )->fetchAll();
 
-        $assignments = $this->fetchAssignments();
         $rolesByUser = [];
         foreach ($assignments as $assignment) {
             $userId = $assignment['user_id'];
@@ -666,21 +671,8 @@ class CoreAccessAdminService
 
     private function hasUsersIsAdminColumn(): bool
     {
-        if ($this->hasUsersIsAdminColumn !== null) {
-            return $this->hasUsersIsAdminColumn;
-        }
-
-        $scope = $this->postgres() ? 'TABLE_SCHEMA = ANY(current_schemas(false))' : 'TABLE_SCHEMA = DATABASE()';
-        $stmt = $this->db()->query(
-            "SELECT 1
-             FROM information_schema.COLUMNS
-             WHERE {$scope}
-               AND TABLE_NAME = 'users'
-               AND COLUMN_NAME = 'is_admin'
-             LIMIT 1"
-        );
-        $this->hasUsersIsAdminColumn = (bool)$stmt->fetchColumn();
-        return $this->hasUsersIsAdminColumn;
+        $this->access ??= new ProjectAccessService($this->db());
+        return $this->access->hasUserColumn('is_admin');
     }
 
     private function db(): PDO

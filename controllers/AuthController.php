@@ -62,7 +62,7 @@ class AuthController
         $link = "https://shinederu.ch/newEmail?action=verifyEmail&token=$token";
         $link2 = "https://shinederu.ch/newEmail?action=revokeRegister&token=$token";
 
-        MailService::send(
+        $sent = MailService::send(
             $email,
             'verify_email_register',
             [
@@ -70,6 +70,9 @@ class AuthController
                 'revoke_link' => $link2,
             ]
         );
+        if (!$sent) {
+            json_error('Compte créé. Envoi de la vérification indisponible. Réessayez de vous connecter plus tard.', 503);
+        }
 
         json_success('Inscription réussie, vérifiez votre e-mail !');
     }
@@ -116,7 +119,7 @@ class AuthController
         if ($existingSid) {
             $sessionService = new SessionService();
             if ($sessionService->isSessionValid($existingSid)) {
-                json_success('Déjà connecté', ['session_id' => $existingSid]);
+                json_success('Déjà connecté');
             }
         }
 
@@ -147,7 +150,7 @@ class AuthController
             $link = "https://shinederu.ch/newEmail?action=verifyEmail&token=$token";
             $link2 = "https://shinederu.ch/newEmail?action=revokeRegister&token=$token";
 
-            MailService::send(
+            $sent = MailService::send(
                 $email,
                 'verify_email_reminder',
                 [
@@ -155,6 +158,9 @@ class AuthController
                     'revoke_link' => $link2,
                 ]
             );
+            if (!$sent) {
+                json_error('Envoi de la vérification indisponible. Réessayez de vous connecter plus tard.', 503);
+            }
 
             json_error('E-mail non vérifié, un nouvel e-mail vous a été envoyé.', 403);
         }
@@ -163,12 +169,11 @@ class AuthController
         $sessionId = $sessionService->createSession($user['id']);
         $this->setSessionCookie($sessionId);
 
-        json_success(null, ['session_id' => $sessionId]);
+        json_success('Connexion réussie');
     }
 
     public function sessionActivity(): void
     {
-        header('Cache-Control: no-store');
         $sessionId = getActivitySessionId($_SERVER, $_COOKIE);
         $active = $sessionId !== null && (new SessionService())->recordActivity($sessionId);
         if ($active) {
@@ -235,23 +240,26 @@ class AuthController
 
         $auth = new AuthService();
         $user = $auth->getUserByEmail($email);
+        $message = 'Si ce compte existe, consultez votre messagerie. Si nécessaire, réessayez plus tard.';
 
         if (!$user) {
-            json_success('Si un compte existe, un e-mail a été envoyé.');
+            json_success($message);
         }
 
         $token = $auth->createPasswordResetToken($user['id']);
         $resetLink = "https://shinederu.ch/newPassword?token=$token";
 
-        MailService::send(
+        $sent = MailService::send(
             $email,
             'password_reset_request',
             [
                 'reset_link' => $resetLink,
             ]
         );
-
-        json_success('Si un compte existe, un e-mail a été envoyé.');
+        if (!$sent) {
+            $auth->consumePasswordResetToken($token);
+        }
+        json_success($message);
     }
 
     /**
@@ -301,18 +309,24 @@ class AuthController
             json_error('E-mail invalide', 400);
         }
 
+        $password = $data['password'] ?? null;
+        if (!is_string($password) || $password === '') {
+            json_error('Mot de passe actuel requis.', 400);
+        }
         $authService = new AuthService();
+        $oldEmail = $authService->confirmCurrentPassword($userId, $password);
+        if ($oldEmail === null) {
+            json_error('Mot de passe actuel incorrect.', 403);
+        }
         if ($authService->userOrEmailExists('', $newEmail)) {
             json_error('E-mail déjà utilisé', 409);
         }
-
-        $oldEmail = $authService->getEmailByUserId($userId);
 
         $token = $authService->createEmailVerificationToken($userId, $newEmail);
         $link = "https://shinederu.ch/newEmail?token=$token&action=confirmEmailUpdate";
         $link2 = "https://shinederu.ch/newEmail?token=$token&action=revokeEmailUpdate";
 
-        MailService::send(
+        $notified = MailService::send(
             $oldEmail,
             'email_update_notice_old',
             [
@@ -321,13 +335,17 @@ class AuthController
             ]
         );
 
-        MailService::send(
+        $sent = $notified && MailService::send(
             $newEmail,
             'email_update_confirm_new',
             [
                 'confirm_link' => $link,
             ]
         );
+        if (!$sent) {
+            $authService->consumeEmailVerificationToken($token);
+            json_error('Envoi indisponible. Le changement d’adresse a été annulé. Réessayez plus tard.', 503);
+        }
 
         json_success('Un e-mail de confirmation a été envoyé à la nouvelle adresse.');
     }

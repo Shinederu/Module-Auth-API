@@ -22,12 +22,12 @@ class CoreAccessController
         json_success(null, (new CoreAccessAdminService())->history($before));
     }
 
-    public function listCoreAccess(int $requestUserId): void
+    public function listCoreAccess(int $requestUserId, bool $compact = false): void
     {
         $this->ensureSuperAdmin($requestUserId);
 
         $service = new CoreAccessAdminService();
-        json_success(null, $service->listOverview());
+        json_success(null, $service->listOverview($compact));
     }
 
     public function saveProject(array $data, int $requestUserId): void

@@ -44,13 +44,44 @@ try {
     check(!$db->inTransaction() && (int)$db->query('SELECT COUNT(*) FROM users')->fetchColumn() === 1, 'second bootstrap refused');
 }
 $auth = new AuthService();
-check($auth->verifyCredentials('FirstAccount', $password)['id'] == $adminId, 'password authentication');
+$verified = $auth->verifyCredentials('FirstAccount', $password);
+check($verified['id'] == $adminId && !array_key_exists('password_hash', $verified)
+    && !array_key_exists('avatar_image', $verified), 'connexion limitée aux données nécessaires');
+check($auth->confirmCurrentPassword($adminId, $password) === 'first@example.invalid'
+    && $auth->confirmCurrentPassword($adminId, 'incorrect') === null, 'mot de passe actuel lié au compte');
 check($auth->getUserById($adminId)['is_admin'], 'admin snapshot');
 check($auth->createUser('RegularUser', 'user@example.invalid', $password), 'normal registration');
 $uid = (int)$auth->getUserByEmail('user@example.invalid')['id'];
 check($uid > 0 && !$access->isGlobalAdmin($uid), 'normal user receives no implicit role');
 $token = $auth->createEmailVerificationToken($uid);
 check($auth->verifyEmailToken($token) && !$auth->verifyEmailToken($token), 'email verification token consumed once');
+$directory = $auth->listUsersPage(1, 0, '', 'all');
+check(count($directory['users']) === 1 && $directory['total'] === 2 && $directory['stats']['total'] === 2
+    && $directory['stats']['verified'] === 2 && $directory['stats']['admins'] === 1
+    && $directory['stats']['latest']['id'] === $uid, 'page limitée et statistiques globales');
+check($directory['users'][0] === $auth->getUserForAdmin($uid)
+    && $auth->listUsersPage(1, 1, '', 'all')['users'][0] === $auth->getUserForAdmin($adminId),
+    'ordre stable et mêmes champs que le profil individuel');
+foreach (['FIRSTACCOUNT', 'FIRST@EXAMPLE', '#' . $adminId, 'Core.super_admin'] as $search) {
+    $page = $auth->listUsersPage(50, 0, $search, 'admin');
+    check($page['total'] === 1 && $page['users'][0]['id'] == $adminId
+        && $page['stats'] === $directory['stats'], 'recherche par pseudo, e-mail, identifiant ou rôle');
+}
+check($auth->listUsersPage(50, 0, '%', 'all')['total'] === 0
+    && $auth->listUsersPage(50, 0, 'superXadmin', 'all')['total'] === 0
+    && $auth->listUsersPage(50, 0, '', 'pending')['total'] === 0, 'recherche littérale et filtre en attente');
+$overflow = $auth->listUsersPage(25, 50, '', 'verified');
+check($overflow['users'] === [] && $overflow['total'] === 2 && $overflow['stats'] === $directory['stats'],
+    'totaux disponibles au-delà de la dernière page');
+foreach ([[101, 0, '', 'all'], [0, 0, '', 'all'], [1, -1, '', 'all'], [1, 0, '', 'other'],
+          [1, 0, str_repeat('x', 256), 'all']] as $params) {
+    try {
+        $auth->listUsersPage(...$params);
+        throw new RuntimeException('Pagination invalide acceptée');
+    } catch (InvalidArgumentException) {
+        check(true, 'paramètres invalides refusés');
+    }
+}
 $profile = new ProfileService();
 $bytes = "\x89PNG\x00\xFF" . random_bytes(42);
 check($profile->saveUploadedPng($uid, $bytes) && $profile->getAvatar($uid) === $bytes, 'avatar bytea round trip');
@@ -68,6 +99,8 @@ check(!$sessions->isSessionValid($sid) && ShinedeSession::account($db, $sid) ===
 check(!$sessions->recordActivity($sid), 'Session expirée non renouvelable');
 $sid = $sessions->createSession($uid);
 $auth->setUserBanStatus($uid, true, $adminId);
+check($auth->listUsersPage(10, 0, '', 'blocked')['stats']['blocked'] === 1
+    && $auth->confirmCurrentPassword($uid, $password) === null, 'filtre bloqués et changement de courriel refusé');
 check(!$sessions->isSessionValid($sid) && ShinedeSession::account($db, $sid) === null, 'banned account refused');
 check(!$sessions->recordActivity($sid), 'Activité refusée sur compte bloqué');
 check($auth->isUserBannedOrMissing($uid) && $auth->isUserBannedOrMissing(99999), 'account recheck denies banned or missing users');
@@ -85,6 +118,12 @@ $assign = ['user_id' => $uid, 'project_code' => 'example', 'role_keys' => ['edit
 $catalogue->change($adminId, 'setUserProjectRoles', $assign);
 $catalogue->change($adminId, 'setUserProjectRoles', $assign);
 check($access->hasPermission($uid, 'example', 'pages.edit') && count($catalogue->listOverview()['users']) === 2, 'role, permission, assignment and idempotent grant');
+$full = $catalogue->listOverview();
+$compact = $catalogue->listOverview(true);
+check(!isset($compact['assignments']) && !isset($compact['projects'][0]['roles'])
+    && !isset($compact['projects'][0]['permissions']) && isset($full['assignments'])
+    && $full['roles'] === $compact['roles'] && $full['permissions'] === $compact['permissions']
+    && $full['users'] === $compact['users'], 'catalogue compact sans perte des droits ni des rôles');
 try {
     $catalogue->change($uid, 'setUserProjectRoles', ['user_id' => $uid, 'project_code' => 'core', 'role_keys' => ['super_admin']]);
     throw new RuntimeException('Unauthorized change');
@@ -100,7 +139,9 @@ $access->ensureResourceAccess('wake', 'devices.17.wake', 'device_17', 'Machine 1
 $catalogue->change($adminId, 'setUserProjectRoles', ['user_id' => $uid, 'project_code' => 'wake', 'role_keys' => ['device_17']]);
 check($access->hasPermission($uid, 'wake', 'devices.17.wake') && !$access->hasPermission($uid, 'wake', 'devices.18.wake'), 'per-device grant');
 check($auth->getProjectAccessForUser($uid)['permissions']['wake']['devices_wake'], 'snapshot includes explicit device access');
+check($auth->listUsersPage(10, 0, 'ShinedeWake.device_17', 'all')['total'] === 1, 'recherche par rôle Wake actif');
 $access->retireResourceAccess('wake', 'devices.17.wake', 'device_17');
+check($auth->listUsersPage(10, 0, 'ShinedeWake.device_17', 'all')['total'] === 0, 'rôle retiré invisible dès la lecture suivante');
 check(!$auth->getProjectAccessForUser($uid)['permissions']['wake']['devices_wake'], 'revocation visible on next read');
 
 $db->beginTransaction();
@@ -124,6 +165,7 @@ try {
                WHERE p.code='auth' AND r.role_key='admin' AND k.permission_key='devices.shutdown'");
     $db->exec("UPDATE users SET role = 'user' WHERE id = $adminId");
     check($auth->getProjectAccessForUser($adminId)['is_global_admin'], 'active core administrator without legacy flag');
+    check($auth->listUsersPage(10, 0, '', 'admin')['total'] === 2, 'filtre admin compatible avec les anciens rôles');
     $directory = $auth->listUsersForAdmin();
     check(count($directory) === 4 && $auth->getUserForAdmin(99999) === null, 'directory and absent account');
     foreach ($directory as $entry) {
@@ -154,6 +196,7 @@ try {
         check($snapshot['permissions'] === $expected, 'snapshot matches individual permission decisions');
     }
     $db->exec("UPDATE core_project_roles SET is_active = 0 WHERE role_key = 'super_admin'");
+    check($auth->listUsersPage(10, 0, '', 'admin')['total'] === 1, 'révocation immédiatement visible dans les statistiques');
     $revoked = $auth->getUserForAdmin($adminId);
     check(!$revoked['is_admin'] && !$revoked['project_access']['is_global_admin']
         && !$revoked['project_access']['permissions']['wake']['devices_wake'], 'disabled administrator loses bypass immediately');
