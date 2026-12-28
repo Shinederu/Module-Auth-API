@@ -80,6 +80,9 @@ try {
                 case 'login':
                     (new AuthController())->login($body);
                     exit;
+                case 'sessionActivity':
+                    (new AuthController())->sessionActivity();
+                    exit;
                 case 'logout':
                     $userId = AuthMiddleware::check();
                     (new AuthController())->logout($body, $userId);

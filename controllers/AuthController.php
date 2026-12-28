@@ -161,7 +161,24 @@ class AuthController
 
         $sessionService = new SessionService();
         $sessionId = $sessionService->createSession($user['id']);
+        $this->setSessionCookie($sessionId);
 
+        json_success(null, ['session_id' => $sessionId]);
+    }
+
+    public function sessionActivity(): void
+    {
+        header('Cache-Control: no-store');
+        $sessionId = getActivitySessionId($_SERVER, $_COOKIE);
+        $active = $sessionId !== null && (new SessionService())->recordActivity($sessionId);
+        if ($active) {
+            $this->setSessionCookie($sessionId);
+        }
+        json_success(null, ['active' => $active]);
+    }
+
+    private function setSessionCookie(string $sessionId): void
+    {
         setcookie('sid', $sessionId, [
             'expires' => time() + (int)(SESSION_DURATION_HOURS * 3600),
             'path' => '/',
@@ -170,8 +187,6 @@ class AuthController
             'httponly' => true,
             'samesite' => 'Lax',
         ]);
-
-        json_success(null, ['session_id' => $sessionId]);
     }
 
     /**

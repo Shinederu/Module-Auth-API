@@ -44,35 +44,31 @@ class SessionService
         return $id;
     }
 
-    public function isSessionValid(string $sessionId, bool $refresh = true): bool
+    public function isSessionValid(string $sessionId): bool
     {
-        return $this->resolve($sessionId, $refresh) !== false;
+        return $this->getUserIdFromSession($sessionId) !== false;
     }
 
     public function getUserIdFromSession(string $sessionId): int|false
     {
-        return $this->resolve($sessionId, true);
+        $account = ShinedeSession::account($this->db, $sessionId);
+        return $account ? (int)$account['id'] : false;
     }
 
-    private function resolve(string $sessionId, bool $refresh): int|false
+    /** Seule une interaction signalée par le navigateur prolonge la session. */
+    public function recordActivity(string $sessionId): bool
     {
-        $account = ShinedeSession::account($this->db, $sessionId);
-        if (!$account) {
-            return false;
-        }
-        if ($refresh) {
-            $expires = $this->expiration(SESSION_DURATION_HOURS);
-            $update = $this->db->prepare(
-                "UPDATE auth_sessions SET expires_at = {$expires}
-                 WHERE id = :sid AND expires_at > CURRENT_TIMESTAMP"
-            );
-            $update->execute(['sid' => $sessionId]);
-            // MySQL can return zero for a same-second refresh. Differentiate a revoked session.
-            if ($update->rowCount() === 0 && !ShinedeSession::account($this->db, $sessionId)) {
-                return false;
-            }
-        }
-        return (int)$account['id'];
+        $expires = $this->expiration(SESSION_DURATION_HOURS);
+        $update = $this->db->prepare(
+            "UPDATE auth_sessions SET expires_at = {$expires}
+             WHERE id = :sid AND expires_at > CURRENT_TIMESTAMP
+               AND EXISTS (
+                   SELECT 1 FROM users u
+                   WHERE u.id = auth_sessions.user_id AND COALESCE(u.is_banned, 0) = 0
+               )"
+        );
+        $update->execute(['sid' => $sessionId]);
+        return $update->rowCount() === 1;
     }
 
     public function deleteSession(string $sessionId): void

@@ -76,7 +76,8 @@ Base:
 https://api.shinederu.ch/auth/
 ```
 
-Les requetes `POST` et `PUT` acceptent un corps JSON ou un fallback formulaire.
+Les requêtes `POST` et `PUT` acceptent un corps JSON ou un formulaire, sauf
+`sessionActivity` qui exige du JSON.
 Les requetes `GET` et `DELETE` lisent aussi `action` depuis la query string ou
 la requete selon le cas.
 
@@ -115,6 +116,7 @@ Codes HTTP attendus:
 | `POST` | `verifyEmail` | Valide un compte via token e-mail. |
 | `POST` | `revokeRegister` | Annule une inscription non verifiee via token. |
 | `POST` | `login` | Cree une session `sid` si les identifiants et l'e-mail sont valides. |
+| `POST` | `sessionActivity` | Prolonge la session du navigateur après une interaction. Renvoie `data.active` à `false` si le renouvellement est refusé. |
 | `POST` | `requestPasswordReset` | Envoie un lien de reset si le compte existe. |
 | `PUT` | `resetPassword` | Change le mot de passe via token et supprime les sessions. |
 | `POST` | `confirmEmailUpdate` | Confirme le changement d'e-mail via token. |
@@ -225,14 +227,48 @@ Source d'auth commune:
 - Session: `auth_sessions`
 - Utilisateur central: `users`
 
-`AuthMiddleware`:
+### Sept jours d’inactivité
 
-1. lit le cookie `sid`;
-2. verifie la session dans `auth_sessions`;
-3. applique une expiration glissante;
-4. charge l'utilisateur;
-5. refuse un compte bloque (`users.is_banned`);
-6. supprime la session courante si le compte est bloque.
+La connexion crée une session pour 168 heures. Les cinq sites partagent le
+cookie `sid` dans un même navigateur. L’activité sur l’un d’eux renouvelle
+uniquement cette session. Les autres navigateurs et appareils conservent leur
+propre échéance. Les sessions invitées de MelodyQuest sont indépendantes.
+
+Après une interaction de l’utilisateur, le client envoie à `/auth/` un `POST`
+avec les cookies du navigateur, le type `application/json` et le corps suivant.
+
+```json
+{"action":"sessionActivity"}
+```
+
+L’API exige le cookie `sid` et l’en-tête `Origin` d’un des sites HTTPS
+`shinederu.ch`, `box.shinederu.ch`, `wake.shinederu.ch`, `melodyquest.shinederu.ch`
+ou `test-melodyquest.shinederu.ch`. Les identifiants historiques transmis par
+en-tête ou par le cookie `session_id` ne permettent pas ce renouvellement.
+Nginx conserve la gestion CORS.
+
+L’API répond en HTTP 200 avec `{"success":true,"data":{"active":true}}` si
+la session est encore valide et le compte actif. Une seule instruction SQL
+vérifie ces conditions et fixe `expires_at` à 168 heures après l’activité.
+La réponse réémet le même cookie pour cette durée sur `.shinederu.ch`, chemin
+`/`, avec `Secure`, `HttpOnly` et `SameSite=Lax`. En cas de refus, y compris
+pour une session absente, expirée ou révoquée, le même corps contient
+`"active":false` et aucun cookie n’est émis. Une requête tardive ne recrée
+jamais une session supprimée.
+
+`AuthMiddleware` contrôle la session et le blocage du compte en lecture seule
+pour l’échéance. L’appel à `me`, les contrôles automatiques des sites et le
+retour « déjà connecté » de `login` la laissent inchangée. Les clients ne
+doivent pas envoyer `sessionActivity` sur minuterie sans interaction, lors
+d’une actualisation automatique ou à réception d’un événement Mercure.
+
+Pour la livraison, publier l’API avant les clients. Aucune migration SQL ni
+modification des droits n’est nécessaire. Les sessions existantes gardent leur
+échéance jusqu’au premier renouvellement accepté. En test isolé, vérifier
+qu’une interaction sur un deuxième site repousse l’échéance du premier et
+qu’un onglet laissé ouvert sans interaction ne la repousse pas.
+
+### Permissions
 
 Les permissions applicatives passent par `Module-ShinedeCore-PHP`:
 
@@ -452,7 +488,7 @@ Variables attendues:
 | --- | --- |
 | `BASE_API` | URL publique de base pour construire les URLs d'avatar. |
 | `ALLOWED_MIME` | Liste CSV des types images acceptes. |
-| `SESSION_DURATION_HOURS` | Duree de session et prolongation glissante. |
+| `SESSION_DURATION_HOURS` | Durée commune du cookie et de la session en base, 168 heures pour sept jours d’inactivité. |
 | `DB_TYPE` | Pilote PDO `pgsql`. |
 | `DB_HOST` | Hôte PostgreSQL. |
 | `DB_PORT` | Port PostgreSQL, 5432 par défaut. |

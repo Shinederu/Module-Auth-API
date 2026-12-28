@@ -46,6 +46,7 @@ $_ENV = [
 ];
 require __DIR__ . '/../services/SessionService.php';
 require __DIR__ . '/../services/MailService.php';
+require __DIR__ . '/../utils/request.php';
 
 $db = new Medoo(['type' => 'sqlite', 'database' => ':memory:']);
 $db->query('CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, email TEXT, role TEXT, avatar_url TEXT, is_banned INTEGER DEFAULT 0)');
@@ -65,22 +66,57 @@ test('Medoo account queries and scalar results', static function () use ($db): v
     check($db->select('users', 'id', ['id' => []]) === [], 'Empty IN must not match');
 });
 
-test('real SessionService create, refresh, expire and logout', static function () use ($db): void {
+test('activité réservée au cookie sid et au JSON des cinq sites', static function (): void {
+    $sid = TokenService::generateToken();
+    $cookies = ['sid' => $sid];
+    $server = ['CONTENT_TYPE' => 'application/json; charset=UTF-8'];
+    foreach (['shinederu.ch', 'box.shinederu.ch', 'wake.shinederu.ch',
+              'melodyquest.shinederu.ch', 'test-melodyquest.shinederu.ch'] as $host) {
+        $server['HTTP_ORIGIN'] = 'https://' . $host;
+        check(getActivitySessionId($server, $cookies) === $sid, 'Origine admise');
+    }
+    foreach (['', 'null', 'http://shinederu.ch', 'https://autre.shinederu.ch', 'https://shinederu.ch.example.invalid'] as $origin) {
+        $server['HTTP_ORIGIN'] = $origin;
+        check(getActivitySessionId($server, $cookies) === null, 'Origine refusée');
+    }
+    $server['HTTP_ORIGIN'] = 'https://shinederu.ch';
+    $server['HTTP_X_SESSION_ID'] = $sid;
+    $server['HTTP_SESSION_ID'] = $sid;
+    foreach ([[], ['session_id' => $sid], ['sid' => []], ['sid' => ''], ['sid' => $sid . "\0"]] as $invalid) {
+        check(getActivitySessionId($server, $invalid) === null, 'Aucune substitution au cookie sid');
+    }
+    foreach (['', 'text/plain', 'application/x-www-form-urlencoded', 'application/jsonp'] as $type) {
+        $server['CONTENT_TYPE'] = $type;
+        check(getActivitySessionId($server, $cookies) === null, 'Type de contenu refusé');
+    }
+});
+
+test('lectures passives, activité, expiration et révocation par session', static function () use ($db): void {
     $sessions = new SessionService();
     $id = $sessions->createSession(42, 1);
+    $other = $sessions->createSession(42, 2);
+    $expiry = static fn(string $sid): string => $db->get('auth_sessions', 'expires_at', ['id' => $sid]);
+    $before = $expiry($id);
+    $otherBefore = $expiry($other);
     check($sessions->isSessionValid($id), 'Session valid');
     check((int)$sessions->getUserIdFromSession($id) === 42, 'Session user');
-    check(strtotime($db->get('auth_sessions', 'expires_at', ['id' => $id])) > time() + 3600, 'Sliding expiration');
-    $db->update('auth_sessions', ['expires_at' => '2000-01-01 00:00:00'], ['id' => $id]);
+    check($expiry($id) === $before, 'Une lecture ne prolonge pas la session');
+    check($sessions->recordActivity($id), 'Activité acceptée');
+    check(abs(strtotime($expiry($id) . ' UTC') - time() - 7 * 86400) <= 2, 'Sept jours supplémentaires');
+    check($expiry($other) === $otherBefore, 'Autre appareil inchangé');
+    check($sessions->recordActivity($id), 'Activités rapprochées acceptées');
+    $db->query('UPDATE auth_sessions SET expires_at = CURRENT_TIMESTAMP WHERE id = :id', [':id' => $id]);
     check(!$sessions->isSessionValid($id), 'Expired session refused');
+    check(!$sessions->recordActivity($id), 'Une activité à échéance ne réactive pas la session');
     $sessions->deleteSession($id);
-    check(!$db->has('auth_sessions', ['id' => $id]), 'Logout removes session');
-    $sessions->createSession(42);
-    $sessions->createSession(42);
+    check(!$sessions->recordActivity($id) && !$db->has('auth_sessions', ['id' => $id]), 'Déconnexion définitive');
     $db->update('users', ['is_banned' => 1], ['id' => 42]);
-    check(!$sessions->isSessionValid((string)$db->get('auth_sessions', 'id', ['user_id' => 42])), 'Banned account refused');
+    check(!$sessions->isSessionValid($other) && !$sessions->recordActivity($other), 'Banned account refused');
+    check($expiry($other) === $otherBefore, 'Échéance du compte bloqué inchangée');
+    $db->update('users', ['is_banned' => 0], ['id' => 42]);
+    $sessions->createSession(42);
     $sessions->deleteAllSessionsForUser(42);
-    check($db->count('auth_sessions') === 0, 'Logout all');
+    check(!$sessions->recordActivity($other) && $db->count('auth_sessions') === 0, 'Logout all');
 });
 
 test('Auth mail templates build MIME with PHPMailer 7 without sending', static function (): void {
@@ -125,4 +161,4 @@ test('plain moderation mail and invalid recipient handling', static function ():
     check($rejected, 'Invalid recipient rejected');
 });
 
-echo "5 compatibility checks passed. No external writes or email sent.\n";
+echo "6 compatibility checks passed. No external writes or email sent.\n";
